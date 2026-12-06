@@ -1,0 +1,198 @@
+---
+import type { IExperiment } from '@/entities/experiment';
+import {
+    Glass,
+    GlassBackdrop,
+    GlassButton,
+    GlassDialog,
+    GlassModal,
+    GlassSlider,
+    GlassToggle,
+} from '@/shared/ui/LiquidGlass';
+import LabDetailPageView from '@/views/LabDetailPageView';
+
+type Props = {
+    experiment: IExperiment;
+};
+
+const { experiment } = Astro.props;
+const words = ['Liquid', 'Glass', 'Refraction', 'Dispersion', 'Specular', 'HTML in canvas', 'Lensing', 'Frost'];
+const tabs = ['Inline', 'Motion', 'Modal', 'Dialog'];
+---
+
+<LabDetailPageView experiment={experiment}>
+    <div class="lgd js-lgd">
+        <GlassBackdrop class="lgd-hero" id="inline">
+            <div class="lgd-scene">
+                <span class="lgd-orb lgd-orb--a"></span>
+                <span class="lgd-orb lgd-orb--b"></span>
+                <span class="lgd-orb lgd-orb--c"></span>
+                {
+                    [0, 1, 2, 3].map((row) => (
+                        <div class:list={['lgd-marquee', `lgd-marquee--${row}`]}>
+                            {[0, 1].map(() => (
+                                <span class="lgd-marquee__run">
+                                    {words.map((word) => (
+                                        <b class="lgd-marquee__word">{word}</b>
+                                    ))}
+                                </span>
+                            ))}
+                        </div>
+                    ))
+                }
+                <div class="lgd-type">
+                    <p class="lgd-type__kicker">Live DOM, painted through the HTML-in-canvas API</p>
+                    <p class="lgd-type__title">Glass<br />that bends<br />the web.</p>
+                </div>
+            </div>
+            <Fragment slot="over">
+                <nav class="lgd-tabs js-lgd-tabs" data-lg-glass aria-label="Demo sections">
+                    <span class="lgd-tabs__bar" data-lg-shape></span>
+                    <span class="lgd-tabs__drop js-lgd-drop" data-lg-shape></span>
+                    {
+                        tabs.map((tab, i) =>
+                            i < 2 ? (
+                                <a class="lgd-tabs__item js-lgd-tab" href={`#${tab.toLowerCase()}`} data-index={i}>
+                                    {tab}
+                                </a>
+                            ) : (
+                                <button
+                                    type="button"
+                                    class="lgd-tabs__item js-lgd-tab"
+                                    data-index={i}
+                                    data-lg-open={`lgd-${tab.toLowerCase()}`}
+                                    aria-haspopup="dialog"
+                                >
+                                    {tab}
+                                </button>
+                            ),
+                        )
+                    }
+                </nav>
+
+                <Glass class="lgd-card">
+                    <h2 class="lgd-card__title">Liquid glass UI</h2>
+                    <p class="lgd-card__text">
+                        Every surface here refracts what is really behind it: the marquee, the orbs, this text. Drag the
+                        lens, press the buttons, open the modal or the native dialog.
+                    </p>
+                    <div class="lgd-card__actions">
+                        <GlassButton data-lg-open="lgd-modal" aria-haspopup="dialog">Open modal</GlassButton>
+                        <GlassButton data-lg-open="lgd-dialog" aria-haspopup="dialog" variant="clear">
+                            Open dialog
+                        </GlassButton>
+                    </div>
+                    <p class="lgd-status js-lgd-status" aria-live="polite"></p>
+                    <p class="lgd-switch">
+                        Renderer:
+                        <a href="?" class="lg-pill lgd-switch__link" data-lg-glass>Auto</a>
+                        <a href="?lg=webgl" class="lg-pill lgd-switch__link" data-lg-glass>WebGL</a>
+                        <a href="?lg=frost" class="lg-pill lgd-switch__link" data-lg-glass>CSS frost</a>
+                    </p>
+                </Glass>
+
+                <div class="lgd-lens js-lgd-lens" data-lg-glass data-lg-variant="lens" aria-hidden="true"></div>
+            </Fragment>
+        </GlassBackdrop>
+
+        <section class="lgd-motion" id="motion" aria-labelledby="lgd-motion-title">
+            <canvas class="lgd-motion__canvas js-lgd-motion" data-lg-backdrop aria-hidden="true"></canvas>
+            <div class="lgd-drops js-lgd-drops" data-lg-glass data-lg-variant="clear" aria-hidden="true">
+                {[0, 1, 2, 3, 4].map(() => <span class="lgd-drops__drop" data-lg-shape />)}
+            </div>
+            <Glass class="lgd-panel">
+                <h2 class="lgd-panel__title" id="lgd-motion-title">Over motion</h2>
+                <p class="lgd-panel__text">
+                    A canvas animation sampled straight into WebGL, in every browser. The droplets are one glass: their
+                    shapes melt together through a smooth union.
+                </p>
+                <div class="lgd-panel__grid">
+                    <span>Bend</span>
+                    <GlassSlider
+                        label="Bend"
+                        class="js-lgd-param"
+                        data-param="--lg-bend"
+                        min={0}
+                        max={200}
+                        value={100}
+                    />
+                    <span>Dispersion</span>
+                    <GlassSlider
+                        label="Dispersion"
+                        class="js-lgd-param"
+                        data-param="--lg-dispersion"
+                        min={0}
+                        max={200}
+                        value={50}
+                    />
+                    <span>Frost</span>
+                    <GlassSlider
+                        label="Frost"
+                        class="js-lgd-param"
+                        data-param="--lg-blur"
+                        min={0}
+                        max={3000}
+                        value={1200}
+                    />
+                    <span>Specular</span>
+                    <GlassSlider
+                        label="Specular"
+                        class="js-lgd-param"
+                        data-param="--lg-specular"
+                        min={0}
+                        max={150}
+                        value={70}
+                    />
+                </div>
+                <div class="lgd-panel__toggles">
+                    <GlassToggle label="Adaptive tint" class="js-lgd-flag" data-param="--lg-adapt" checked />
+                    <GlassToggle label="Shadow" class="js-lgd-flag" data-param="--lg-shadow" checked />
+                </div>
+            </Glass>
+        </section>
+
+        <GlassModal id="lgd-modal" labelledby="lgd-modal-title">
+            <h2 class="lgd-panel__title" id="lgd-modal-title">Custom modal</h2>
+            <p class="lgd-panel__text">
+                A plain fixed overlay with a scrim. The panel still samples the live scene and darkens it by the same
+                scrim, so it matches what you see around it.
+            </p>
+            <GlassToggle label="Wi-Fi" checked />
+            <GlassSlider label="Volume" value={60} />
+            <div class="lgd-card__actions">
+                <GlassButton data-lg-close>Close</GlassButton>
+            </div>
+        </GlassModal>
+
+        <GlassDialog id="lgd-dialog" labelledby="lgd-dialog-title">
+            <h2 class="lgd-panel__title" id="lgd-dialog-title">Native dialog</h2>
+            <p class="lgd-panel__text">
+                <code>&lt;dialog&gt;</code> opened with <code>showModal()</code>: top layer, <code>::backdrop</code>,
+                focus trap and Esc from the browser. The glass lives inside it.
+            </p>
+            <GlassToggle label="Bluetooth" />
+            <div class="lgd-card__actions">
+                <GlassButton data-lg-close>Done</GlassButton>
+            </div>
+        </GlassDialog>
+    </div>
+</LabDetailPageView>
+
+<style lang="scss" is:global>
+    @use './LiquidGlassPageView';
+</style>
+
+<script>
+    import { initLiquidGlassDemo } from '@/features/experiments/liquid-glass';
+
+    let stop: (() => void) | null = null;
+
+    document.addEventListener('astro:page-load', () => {
+        stop?.();
+        stop = document.querySelector('.js-lgd') ? initLiquidGlassDemo() : null;
+    });
+    document.addEventListener('astro:before-swap', () => {
+        stop?.();
+        stop = null;
+    });
+</script>

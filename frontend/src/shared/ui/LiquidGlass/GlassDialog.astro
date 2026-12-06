@@ -1,0 +1,19 @@
+---
+import type { HTMLAttributes } from 'astro/types';
+import '@/shared/lib/liquid-glass/liquid-glass.scss';
+
+type Props = HTMLAttributes<'div'> & {
+    id: string;
+    labelledby: string;
+};
+
+const { id, labelledby, class: className, ...props } = Astro.props;
+---
+
+<dialog id={id} class="lg-dialog" data-lg-modal closedby="any" aria-labelledby={labelledby}>
+    <div class:list={['lg-dialog__panel', className]} data-lg-glass {...props}><slot /></div>
+</dialog>
+
+<script>
+    import '@/shared/lib/liquid-glass/auto';
+</script>
