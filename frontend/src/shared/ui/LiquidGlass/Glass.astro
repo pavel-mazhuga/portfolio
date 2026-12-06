@@ -1,0 +1,16 @@
+---
+import type { HTMLTag, Polymorphic } from 'astro/types';
+import '@/shared/lib/liquid-glass/liquid-glass.scss';
+
+type Props<Tag extends HTMLTag = 'div'> = Polymorphic<{ as?: Tag }> & {
+    variant?: 'regular' | 'clear' | 'lens';
+};
+
+const { as: Tag = 'div', variant = 'regular', ...props } = Astro.props;
+---
+
+<Tag data-lg-glass data-lg-variant={variant} {...props}><slot /></Tag>
+
+<script>
+    import '@/shared/lib/liquid-glass/auto';
+</script>
