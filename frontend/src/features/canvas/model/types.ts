@@ -14,9 +14,12 @@ export type CanvasData = {
     height: number;
     isDebug: boolean;
     useCoarsePointer: boolean;
+    pageVisible?: boolean;
     videoPlayback?: GridVideoPlayback;
     onInitialized?: () => void;
     onStatsData?: (data: StatsData) => void;
+    onDeviceLost?: () => void;
+    onStable?: () => void;
 };
 
 export type { GridVideoPlayback };
@@ -32,6 +35,7 @@ export interface IWorld {
     applyRouteState: (state: GridRouteState) => void;
     prevSlide: () => void;
     nextSlide: () => void;
+    setPageVisible: (visible: boolean) => void;
     suspend: () => void;
     resume: () => void;
     dispose: () => void;

@@ -1,14 +1,23 @@
 /// <reference lib="webworker" />
-import { World } from './World';
+import { probeWebGpu, recoveryAction } from './gpu-session';
 import type { CanvasData, GridRouteState } from './types';
+import { World } from './World';
 
-type InitPayload = Omit<CanvasData, 'isWorker' | 'videoPlayback' | 'onInitialized' | 'onStatsData'> & {
-    isWorker: boolean;
+type InitPayload = Omit<CanvasData, 'videoPlayback' | 'onInitialized' | 'onStatsData' | 'onDeviceLost' | 'onStable'> & {
     canvas: OffscreenCanvas;
     testCanvas: OffscreenCanvas;
 };
 
 let world: World | undefined;
+let boot: InitPayload | undefined;
+let recoveries = 0;
+let recovering = false;
+let gaveUp = false;
+let pageVisible = true;
+let pressed = false;
+let pointerRadius = 1;
+let pointer: { x: number; y: number } | undefined;
+let route: Pick<GridRouteState, 'isProjectsPage'> | undefined;
 
 const videoPlayback = {
     playOnly: (index: number) =>
@@ -17,6 +26,78 @@ const videoPlayback = {
         postMessage({ message: 'hexVideoPlayback', payload: { action: 'ensurePlaying' as const, index } }),
     pauseAll: () => postMessage({ message: 'hexVideoPlayback', payload: { action: 'pauseAll' as const } }),
 };
+
+function createWorld(p: InitPayload) {
+    const { testCanvas, ...rest } = p;
+
+    void testCanvas;
+
+    world = new World({
+        ...rest,
+        isWorker: true,
+        pageVisible,
+        videoPlayback,
+        onDeviceLost: () => {
+            void recover();
+        },
+        onStable: () => {
+            recoveries = 0;
+        },
+        onInitialized: () => {
+            if (pointer) world?.setPointerPosition(pointer.x, pointer.y);
+
+            world?.setPressed(pressed);
+            world?.setPointerRadiusMul(pointerRadius);
+            world?.setPageVisible(pageVisible);
+
+            if (route) {
+                world?.applyRouteState({ isProjectsPage: route.isProjectsPage, videoUrls: [] });
+            }
+
+            postMessage({ message: 'ready' });
+
+            if (process.env.NODE_ENV === 'development') {
+                postMessage({ message: 'world-boot' });
+            }
+        },
+        onStatsData:
+            process.env.NODE_ENV === 'development'
+                ? (data) => postMessage({ message: 'stats', payload: data })
+                : undefined,
+    });
+}
+
+async function recover() {
+    if (recovering || gaveUp || !boot) return;
+
+    recovering = true;
+    const dead = world;
+
+    world = undefined;
+    dead?.dispose();
+
+    const adapterOk = await probeWebGpu();
+
+    if (gaveUp || !boot) {
+        recovering = false;
+
+        return;
+    }
+
+    const action = recoveryAction(recoveries, adapterOk);
+
+    recovering = false;
+
+    if (action === 'fallback') {
+        gaveUp = true;
+        postMessage({ message: 'webgpu-error' });
+
+        return;
+    }
+
+    recoveries += 1;
+    createWorld(boot);
+}
 
 self.onmessage = async (event: MessageEvent<{ message: string; payload?: unknown }>) => {
     const { message, payload } = event.data;
@@ -35,43 +116,35 @@ self.onmessage = async (event: MessageEvent<{ message: string; payload?: unknown
                 return;
             }
 
-            try {
-                const adapter = await navigator.gpu?.requestAdapter?.();
-
-                if (!adapter) {
-                    postMessage({ message: 'webgpu-error' });
-
-                    return;
-                }
-            } catch {
+            if (!(await probeWebGpu())) {
                 postMessage({ message: 'webgpu-error' });
 
                 return;
             }
 
-            const { testCanvas, ...rest } = p;
-
-            world = new World({
-                ...rest,
-                isWorker: true,
-                videoPlayback,
-                onInitialized: () => postMessage({ message: 'ready' }),
-                onStatsData:
-                    process.env.NODE_ENV === 'development'
-                        ? (data) => postMessage({ message: 'stats', payload: data })
-                        : undefined,
-            });
+            pageVisible = p.pageVisible !== false;
+            boot = p;
+            createWorld(p);
             break;
         }
 
         case 'resize': {
-            world?.onResize(payload as [number, number, number]);
+            const size = payload as [number, number, number];
+
+            if (boot) {
+                boot.width = size[0];
+                boot.height = size[1];
+                boot.dpr = size[2];
+            }
+
+            world?.onResize(size);
             break;
         }
 
         case 'setPointerPosition': {
             const pl = payload as { x: number; y: number };
 
+            pointer = pl;
             world?.setPointerPosition(pl.x, pl.y);
             break;
         }
@@ -79,6 +152,7 @@ self.onmessage = async (event: MessageEvent<{ message: string; payload?: unknown
         case 'setPressed': {
             const pl = payload as { isPressed: boolean };
 
+            pressed = pl.isPressed;
             world?.setPressed(pl.isPressed);
             break;
         }
@@ -86,6 +160,7 @@ self.onmessage = async (event: MessageEvent<{ message: string; payload?: unknown
         case 'setPointerRadiusMul': {
             const pl = payload as { value: number };
 
+            pointerRadius = pl.value;
             world?.setPointerRadiusMul(pl.value);
             break;
         }
@@ -118,10 +193,17 @@ self.onmessage = async (event: MessageEvent<{ message: string; payload?: unknown
         case 'applyRouteState': {
             const pl = payload as Pick<GridRouteState, 'isProjectsPage'>;
 
+            route = { isProjectsPage: pl.isProjectsPage };
             world?.applyRouteState({
                 isProjectsPage: pl.isProjectsPage,
                 videoUrls: [],
             });
+            break;
+        }
+
+        case 'setPageVisible': {
+            pageVisible = payload === true;
+            world?.setPageVisible(pageVisible);
             break;
         }
 
@@ -138,7 +220,12 @@ self.onmessage = async (event: MessageEvent<{ message: string; payload?: unknown
         case 'videoFrame': {
             const pl = payload as { index: number; frame: VideoFrame };
 
-            world?.pushVideoFrame(pl.index, pl.frame);
+            if (!world) {
+                pl.frame.close();
+                break;
+            }
+
+            world.pushVideoFrame(pl.index, pl.frame);
             break;
         }
 
@@ -149,7 +236,15 @@ self.onmessage = async (event: MessageEvent<{ message: string; payload?: unknown
             break;
         }
 
+        case 'debugLoseDevice': {
+            if (process.env.NODE_ENV !== 'development') break;
+
+            world?.debugLoseDevice();
+            break;
+        }
+
         case 'dispose': {
+            gaveUp = true;
             world?.dispose();
             world = undefined;
             break;

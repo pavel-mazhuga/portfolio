@@ -21,6 +21,7 @@ import { projects } from '@/app/data/projects';
 import { Pointer } from '../utils/Pointer';
 import { resolveProjectVideoUrlFromSources } from '../utils/resolve-project-video-url';
 import { Noises } from '../utils/tsl/Noises';
+import { canRenderFrame, GPU_STABLE_FRAMES, isDeadSurfaceError, shouldRecoverFromDeviceLoss } from './gpu-session';
 import { HexagonalGrid } from './hexagonal-grid';
 import type { CanvasData, GridRouteState, IWorld } from './types';
 
@@ -46,21 +47,38 @@ export class World implements IWorld {
     glowBlurPass?: GaussianBlurNode;
     private scenePass?: ReturnType<typeof pass>;
     private disposed = false;
+    private booted = false;
+    private lost = false;
+    private visible = true;
+    private suspended = false;
+    private destroyRequested = false;
+    private cssWidth = 0;
+    private cssHeight = 0;
+    private frames = 0;
+    private stableSent = false;
 
     constructor(readonly options: CanvasData) {
         this.render = this.render.bind(this);
 
         this.canvas = options.canvas;
+        this.cssWidth = options.width;
+        this.cssHeight = options.height;
+        this.visible = options.pageVisible !== false;
+
+        const layoutWidth = options.width >= 1 ? options.width : 1;
+        const layoutHeight = options.height >= 1 ? options.height : 1;
 
         if (!('style' in this.canvas)) {
             (this.canvas as OffscreenCanvas & { style: { width: number; height: number } }).style = {
-                width: options.width,
-                height: options.height,
+                width: layoutWidth,
+                height: layoutHeight,
             };
         }
 
-        this.canvas.width = options.width * options.dpr;
-        this.canvas.height = options.height * options.dpr;
+        if (options.width >= 1 && options.height >= 1) {
+            this.canvas.width = Math.floor(options.width * options.dpr);
+            this.canvas.height = Math.floor(options.height * options.dpr);
+        }
 
         this.renderer = new WebGPURenderer({
             canvas: this.canvas,
@@ -68,8 +86,27 @@ export class World implements IWorld {
             powerPreference: 'high-performance',
         });
         this.renderer.toneMapping = ACESFilmicToneMapping;
-        this.renderer.setPixelRatio(this.options.dpr);
-        this.renderer.setSize(options.width, options.height);
+        const reportGpuError = this.renderer.onError;
+
+        this.renderer.onDeviceLost = (info) => {
+            this.handleDeviceLoss(info.reason);
+        };
+        this.renderer.onError = (info) => {
+            const message = typeof info === 'string' ? info : String((info as { message?: string }).message ?? '');
+
+            if (isDeadSurfaceError(message)) {
+                this.handleDeviceLoss('unknown');
+
+                return;
+            }
+
+            reportGpuError(info);
+        };
+
+        if (options.width >= 1 && options.height >= 1) {
+            this.renderer.setPixelRatio(this.options.dpr);
+            this.renderer.setSize(options.width, options.height);
+        }
 
         this.scene = new Scene();
         this.scene.backgroundNode = Fn(() => {
@@ -81,91 +118,96 @@ export class World implements IWorld {
         })();
         this.scene.environmentNode = vec3(0x77 / 255);
 
-        this.camera = new PerspectiveCamera(30, options.width / options.height, 0.1, 500);
-        this.camera.position.set(0, 0, computeCameraZForMinSide(options.width, options.height));
+        this.camera = new PerspectiveCamera(30, layoutWidth / layoutHeight, 0.1, 500);
+        this.camera.position.set(0, 0, computeCameraZForMinSide(layoutWidth, layoutHeight));
 
-        this.pointerHandler = new Pointer(
-            options.width,
-            options.height,
-            this.camera,
-            new Plane(new Vector3(0, 0, 1), 0),
-        );
+        this.pointerHandler = new Pointer(layoutWidth, layoutHeight, this.camera, new Plane(new Vector3(0, 0, 1), 0));
 
-        this.renderer.init().then(async () => {
-            if (this.disposed) {
-                return;
-            }
-
-            this.noises = new Noises(this.renderer);
-
-            const visibleHeight = 2 * Math.tan((this.camera.fov * Math.PI) / 360) * this.camera.position.z;
-            const visibleWidth = visibleHeight * this.camera.aspect;
-
-            const deferredVideoSlots = Array.from({ length: projects.length }, () => '');
-
-            this.hexGrid = new HexagonalGrid(
-                this.renderer,
-                deferredVideoSlots,
-                new Vector2(visibleWidth, visibleHeight),
-                {
-                    useWorkerVideoPipeline: options.isWorker,
-                    videoPlayback: options.videoPlayback,
-                    useCoarsePointer: options.useCoarsePointer,
-                    onMeshRebuilt: (mesh) => {
-                        void this.renderer.compileAsync(mesh, this.camera, this.scene);
-                    },
-                },
-            );
-            this.scene.add(this.hexGrid.group);
-
-            /**
-             * Post processing
-             */
-
-            this.postProcessing = new RenderPipeline(this.renderer);
-
-            // Color
-            this.scenePass = pass(this.scene, this.camera);
-
-            this.scenePass.setMRT(
-                mrt({
-                    output,
-                    bloomIntensity: float(0),
-                }),
-            );
-
-            const outputPass = this.scenePass;
-            const fxaaPass = fxaa(outputPass);
-            const bloomIntensityPass = this.scenePass.getTextureNode('bloomIntensity');
-
-            // Blur is faster than bloom with the same visual effect
-            this.glowBlurPass = gaussianBlur(outputPass.mul(max(bloomIntensityPass.r, float(0))), null, 8, {
-                resolutionScale: 0.5,
-            });
-
-            this.postProcessing.outputNode = add(fxaaPass as unknown as Node<'vec4'>, this.glowBlurPass);
-
-            if (process.env.NODE_ENV === 'development' && options.isWorker && options.onStatsData) {
-                this.statsProfiler = new StatsProfiler({
-                    trackGPU: true,
-                    trackCPT: true,
-                });
-                await this.statsProfiler.init(this.renderer);
-
-                if (this.disposed) {
+        this.renderer
+            .init()
+            .then(async () => {
+                if (this.disposed || this.lost) {
                     return;
                 }
-            }
 
-            this.renderer.setAnimationLoop(this.render);
-            this.prewarmAllRoutes();
+                this.watchDevice();
 
-            if (process.env.NODE_ENV === 'development' && !options.isWorker) {
-                this.initTweakpane();
-            }
+                this.noises = new Noises(this.renderer);
 
-            options.onInitialized?.();
-        });
+                const visibleHeight = 2 * Math.tan((this.camera.fov * Math.PI) / 360) * this.camera.position.z;
+                const visibleWidth = visibleHeight * this.camera.aspect;
+
+                const deferredVideoSlots = Array.from({ length: projects.length }, () => '');
+
+                this.hexGrid = new HexagonalGrid(
+                    this.renderer,
+                    deferredVideoSlots,
+                    new Vector2(visibleWidth, visibleHeight),
+                    {
+                        useWorkerVideoPipeline: options.isWorker,
+                        videoPlayback: options.videoPlayback,
+                        useCoarsePointer: options.useCoarsePointer,
+                        onMeshRebuilt: (mesh) => {
+                            void this.renderer.compileAsync(mesh, this.camera, this.scene);
+                        },
+                    },
+                );
+                this.scene.add(this.hexGrid.group);
+
+                /**
+                 * Post processing
+                 */
+
+                this.postProcessing = new RenderPipeline(this.renderer);
+
+                // Color
+                this.scenePass = pass(this.scene, this.camera);
+
+                this.scenePass.setMRT(
+                    mrt({
+                        output,
+                        bloomIntensity: float(0),
+                    }),
+                );
+
+                const outputPass = this.scenePass;
+                const fxaaPass = fxaa(outputPass);
+                const bloomIntensityPass = this.scenePass.getTextureNode('bloomIntensity');
+
+                // Blur is faster than bloom with the same visual effect
+                this.glowBlurPass = gaussianBlur(outputPass.mul(max(bloomIntensityPass.r, float(0))), null, 8, {
+                    resolutionScale: 0.5,
+                });
+
+                this.postProcessing.outputNode = add(fxaaPass as unknown as Node<'vec4'>, this.glowBlurPass);
+
+                if (process.env.NODE_ENV === 'development' && options.isWorker && options.onStatsData) {
+                    this.statsProfiler = new StatsProfiler({
+                        trackGPU: true,
+                        trackCPT: true,
+                    });
+                    await this.statsProfiler.init(this.renderer);
+
+                    if (this.disposed || this.lost) {
+                        return;
+                    }
+                }
+
+                this.booted = true;
+                this.syncLoop();
+                this.prewarmAllRoutes();
+
+                if (process.env.NODE_ENV === 'development' && !options.isWorker) {
+                    this.initTweakpane();
+                }
+
+                options.onInitialized?.();
+            })
+            .catch(() => {
+                if (this.disposed || this.lost) return;
+
+                this.handleDeviceLoss('unknown');
+            });
 
         if (process.env.NODE_ENV === 'development' && !options.isWorker) {
             this.stats = new Stats({
@@ -261,7 +303,13 @@ export class World implements IWorld {
     }
 
     pushVideoFrame(index: number, frame: VideoFrame) {
-        this.hexGrid?.pushVideoFrame(index, frame);
+        if (this.lost || this.disposed || !this.hexGrid) {
+            frame.close();
+
+            return;
+        }
+
+        this.hexGrid.pushVideoFrame(index, frame);
     }
 
     setVideoSlotDimensions(index: number, width: number, height: number) {
@@ -281,24 +329,35 @@ export class World implements IWorld {
     }
 
     onResize([width, height, dpr]: [width: number, height: number, dpr: number]) {
+        if (this.disposed) return;
+
+        this.options.width = width;
+        this.options.height = height;
+        this.options.dpr = dpr;
+        this.cssWidth = width;
+        this.cssHeight = height;
+
+        if (this.lost || width < 1 || height < 1) {
+            this.syncLoop();
+
+            return;
+        }
+
         const currentSize = this.renderer.getSize(new Vector2());
         const currentPr = this.renderer.getPixelRatio();
+        const bufferDead = this.canvas.width < 1 || this.canvas.height < 1;
 
-        if (currentSize.x !== width || currentSize.y !== height || currentPr !== dpr) {
-            this.options.width = width;
-            this.options.height = height;
-            this.options.dpr = dpr;
+        if (bufferDead || currentSize.x !== width || currentSize.y !== height || currentPr !== dpr) {
             this.pointerHandler.updateCanvasDomSize(width, height);
             this.renderer.setPixelRatio(dpr);
             this.renderer.setSize(width, height);
             this.camera.aspect = width / height;
             this.camera.position.z = computeCameraZForMinSide(width, height);
             this.camera.updateProjectionMatrix();
-
-            if (this.hexGrid) {
-                this.hexGrid.resizeToViewport(this.getVisibleWorldSize());
-            }
+            this.hexGrid?.resizeToViewport(this.getVisibleWorldSize());
         }
+
+        this.syncLoop();
     }
 
     private getVisibleWorldSize(): Vector2 {
@@ -309,6 +368,8 @@ export class World implements IWorld {
     }
 
     async render() {
+        if (!this.frameAllowed()) return;
+
         this.statsProfiler?.begin();
 
         try {
@@ -356,6 +417,15 @@ export class World implements IWorld {
                 this.options.onStatsData?.(this.statsProfiler.getData());
             }
         }
+
+        if (this.lost) return;
+
+        this.frames += 1;
+
+        if (!this.stableSent && this.frames >= GPU_STABLE_FRAMES) {
+            this.stableSent = true;
+            this.options.onStable?.();
+        }
     }
 
     private initTweakpane() {
@@ -379,8 +449,14 @@ export class World implements IWorld {
         }
     }
 
+    setPageVisible(visible: boolean) {
+        this.visible = visible;
+        this.syncLoop();
+    }
+
     suspend() {
-        this.renderer.setAnimationLoop(null);
+        this.suspended = true;
+        this.syncLoop();
         this.hexGrid?.pauseVideos();
     }
 
@@ -389,14 +465,28 @@ export class World implements IWorld {
             return;
         }
 
-        this.renderer.setAnimationLoop(this.render);
+        this.suspended = false;
         this.onResize([this.options.width, this.options.height, this.options.dpr]);
+    }
+
+    debugLoseDevice() {
+        if (process.env.NODE_ENV !== 'development' || this.disposed || this.lost) return;
+
+        const device = (this.renderer.backend as { device?: GPUDevice }).device;
+
+        if (!device) return;
+
+        this.destroyRequested = true;
+        device.destroy();
+        this.handleDeviceLoss('destroyed');
     }
 
     dispose() {
         this.disposed = true;
+        this.lost = true;
         this.renderer.setAnimationLoop(null);
         this.hexGrid?.dispose();
+        this.postProcessing?.dispose();
         this.tweakPane?.dispose();
         this.stats?.dom.remove();
         this.statsProfiler?.dispose();
@@ -404,6 +494,66 @@ export class World implements IWorld {
         if (this.renderer.hasInitialized()) {
             this.renderer.dispose();
         }
+    }
+
+    private wantsFrames() {
+        return canRenderFrame({
+            visible: this.visible,
+            suspended: this.suspended,
+            lost: this.lost,
+            width: this.cssWidth,
+            height: this.cssHeight,
+        });
+    }
+
+    private ensureBuffer() {
+        if (this.cssWidth < 1 || this.cssHeight < 1) return;
+
+        if (this.canvas.width >= 1 && this.canvas.height >= 1) return;
+
+        const dpr = this.options.dpr > 0 ? this.options.dpr : 1;
+
+        this.renderer.setPixelRatio(dpr);
+        this.renderer.setSize(this.cssWidth, this.cssHeight);
+    }
+
+    private frameAllowed() {
+        if (!this.wantsFrames()) return false;
+
+        this.ensureBuffer();
+
+        return this.canvas.width >= 1 && this.canvas.height >= 1;
+    }
+
+    private syncLoop() {
+        if (!this.booted || this.disposed) return;
+
+        this.renderer.setAnimationLoop(this.wantsFrames() ? this.render : null);
+    }
+
+    private watchDevice() {
+        const device = (this.renderer.backend as { device?: GPUDevice }).device;
+
+        if (!device) return;
+
+        void device.lost.then((info) => {
+            this.handleDeviceLoss(info.reason);
+        });
+    }
+
+    private handleDeviceLoss(reason: string | null | undefined) {
+        if (this.disposed || this.lost) return;
+
+        if (!shouldRecoverFromDeviceLoss(reason, this.destroyRequested)) return;
+
+        this.lost = true;
+        this.destroyRequested = false;
+        this.renderer.setAnimationLoop(null);
+        queueMicrotask(() => {
+            if (this.disposed) return;
+
+            this.options.onDeviceLost?.();
+        });
     }
 }
 
