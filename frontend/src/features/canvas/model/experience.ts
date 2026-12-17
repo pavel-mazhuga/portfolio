@@ -37,6 +37,7 @@ class Experience {
         this.onPointerup = this.onPointerup.bind(this);
         this.onKeydown = this.onKeydown.bind(this);
         this.onKeyup = this.onKeyup.bind(this);
+        this.onVisibilityChange = this.onVisibilityChange.bind(this);
 
         this.canvasParent = canvas.parentElement;
         const searchParams = new URLSearchParams(window.location.search);
@@ -50,6 +51,7 @@ class Experience {
                 height: canvas.offsetHeight,
                 isDebug,
                 useCoarsePointer: matchMedia('(pointer: coarse)').matches,
+                pageVisible: document.visibilityState === 'visible',
             },
             isDebug,
             () => this.#onWorldReady(),
@@ -210,8 +212,13 @@ class Experience {
         this.#spacePressActive = false;
     }
 
+    private onVisibilityChange() {
+        this.world?.setPageVisible(document.visibilityState === 'visible');
+    }
+
     #initEvents() {
         window.addEventListener('resize', this.debouncedOnWindowResize);
+        document.addEventListener('visibilitychange', this.onVisibilityChange);
         document.addEventListener('pointermove', this.onPointermove);
         document.addEventListener('pointerdown', this.onPointerdown);
         document.addEventListener('pointerup', this.onPointerup);
@@ -228,6 +235,7 @@ class Experience {
         }
 
         window.removeEventListener('resize', this.debouncedOnWindowResize);
+        document.removeEventListener('visibilitychange', this.onVisibilityChange);
         document.removeEventListener('pointermove', this.onPointermove);
         document.removeEventListener('pointerdown', this.onPointerdown);
         document.removeEventListener('pointerup', this.onPointerup);

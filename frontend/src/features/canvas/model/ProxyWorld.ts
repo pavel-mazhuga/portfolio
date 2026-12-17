@@ -2,10 +2,11 @@ import Stats, { type StatsData } from 'stats-gl';
 // eslint-disable-next-line fsd/layer-import-restrictions
 import { projects } from '@/app/data/projects';
 import { resolveProjectVideoUrlFromSources } from '../utils/resolve-project-video-url';
-import type { World } from './World';
+import { probeWebGpu, recoveryAction } from './gpu-session';
 import { GridVideoBridge } from './grid-video-bridge';
 import { canUseVideoFrameTexturePipeline } from './hexagonal-grid/video/video-frame-pipeline';
 import type { GridRouteState, IWorld } from './types';
+import type { World } from './World';
 
 export type ProxyWorldInitParams = {
     canvas: HTMLCanvasElement;
@@ -14,6 +15,7 @@ export type ProxyWorldInitParams = {
     height: number;
     isDebug: boolean;
     useCoarsePointer: boolean;
+    pageVisible: boolean;
 };
 
 export class ProxyWorld implements IWorld {
@@ -24,6 +26,16 @@ export class ProxyWorld implements IWorld {
     private readonly initParams: ProxyWorldInitParams;
     private workerStats?: Stats;
     private workerStatsRaf = 0;
+    private pageVisible: boolean;
+    private size: [number, number, number];
+    private pointer?: { x: number; y: number };
+    private pressed = false;
+    private pointerRadius = 1;
+    private lastRoute?: GridRouteState;
+    private mainAttempts = 0;
+    private mainRecovering = false;
+    private mainGaveUp = false;
+    private spawn = 0;
 
     constructor(
         params: ProxyWorldInitParams,
@@ -32,24 +44,11 @@ export class ProxyWorld implements IWorld {
     ) {
         this.initParams = params;
         this.canvasEl = params.canvas;
+        this.pageVisible = params.pageVisible;
+        this.size = [params.width, params.height, params.dpr];
 
         const supportsOffscreen = 'OffscreenCanvas' in window && 'createImageBitmap' in window;
         const useWorker = !forceMainThread && supportsOffscreen && canUseVideoFrameTexturePipeline();
-
-        const initFallback = (canvas?: HTMLCanvasElement) => {
-            const c = canvas ?? this.canvasEl;
-
-            void import('./World').then(({ World: WorldCtor }) => {
-                this.world = new WorldCtor({
-                    ...params,
-                    isWorker: false,
-                    canvas: c,
-                    onInitialized: () => {
-                        this.onReady?.();
-                    },
-                });
-            });
-        };
 
         if (useWorker) {
             this.worker = new Worker(new URL('./canvas.worker.ts', import.meta.url), { type: 'module' });
@@ -76,7 +75,14 @@ export class ProxyWorld implements IWorld {
                 this.#startWorkerStatsOverlay();
             }
         } else {
-            initFallback();
+            this.#spawnMain(this.canvasEl);
+        }
+
+        if (process.env.NODE_ENV === 'development') {
+            (globalThis as { __loseCanvasDevice?: () => void }).__loseCanvasDevice = () => {
+                if (this.worker) this.worker.postMessage({ message: 'debugLoseDevice' });
+                else this.world?.debugLoseDevice();
+            };
         }
     }
 
@@ -85,7 +91,7 @@ export class ProxyWorld implements IWorld {
 
         switch (message) {
             case 'ready': {
-                if (this.worker) {
+                if (this.worker && !this.bridge) {
                     this.bridge = new GridVideoBridge(this.worker, projects.length);
                 }
 
@@ -102,16 +108,9 @@ export class ProxyWorld implements IWorld {
                 prev.insertAdjacentElement('afterend', newCanvas);
                 prev.remove();
                 this.canvasEl = newCanvas;
-                void import('./World').then(({ World: WorldCtor }) => {
-                    this.world = new WorldCtor({
-                        ...this.initParams,
-                        isWorker: false,
-                        canvas: newCanvas,
-                        onInitialized: () => {
-                            this.onReady?.();
-                        },
-                    });
-                });
+                this.mainAttempts = 0;
+                this.mainGaveUp = false;
+                this.#spawnMain(newCanvas);
                 break;
             }
 
@@ -135,6 +134,14 @@ export class ProxyWorld implements IWorld {
 
             case 'stats': {
                 this.workerStats?.setData(ev.data.payload as StatsData);
+                break;
+            }
+
+            case 'world-boot': {
+                if (process.env.NODE_ENV === 'development') {
+                    document.dispatchEvent(new Event('canvas-world-boot'));
+                }
+
                 break;
             }
 
@@ -186,6 +193,8 @@ export class ProxyWorld implements IWorld {
     }
 
     onResize(params: [width: number, height: number, dpr: number]) {
+        this.size = params;
+
         if (this.worker) {
             this.worker.postMessage({ message: 'resize', payload: params });
         } else {
@@ -194,6 +203,8 @@ export class ProxyWorld implements IWorld {
     }
 
     setPointerPosition(x: number, y: number) {
+        this.pointer = { x, y };
+
         if (this.worker) {
             this.worker.postMessage({ message: 'setPointerPosition', payload: { x, y } });
         } else {
@@ -202,6 +213,8 @@ export class ProxyWorld implements IWorld {
     }
 
     setPressed(isPressed: boolean) {
+        this.pressed = isPressed;
+
         if (this.worker) {
             this.worker.postMessage({ message: 'setPressed', payload: { isPressed } });
         } else {
@@ -210,6 +223,8 @@ export class ProxyWorld implements IWorld {
     }
 
     setPointerRadiusMul(value: number) {
+        this.pointerRadius = value;
+
         if (this.worker) {
             this.worker.postMessage({ message: 'setPointerRadiusMul', payload: { value } });
         } else {
@@ -245,6 +260,16 @@ export class ProxyWorld implements IWorld {
         }
     }
 
+    setPageVisible(visible: boolean) {
+        this.pageVisible = visible;
+
+        if (this.worker) {
+            this.worker.postMessage({ message: 'setPageVisible', payload: visible });
+        } else {
+            this.world?.setPageVisible(visible);
+        }
+    }
+
     suspend() {
         if (this.worker) {
             this.worker.postMessage({ message: 'suspend' });
@@ -262,6 +287,7 @@ export class ProxyWorld implements IWorld {
     }
 
     applyRouteState(state: GridRouteState) {
+        this.lastRoute = state;
         const videoUrls = this.#resolveProjectVideoUrls(state);
 
         if (state.isProjectsPage && videoUrls.length > 0) {
@@ -307,8 +333,78 @@ export class ProxyWorld implements IWorld {
     }
 
     dispose() {
+        if (process.env.NODE_ENV === 'development') {
+            (globalThis as { __loseCanvasDevice?: () => void }).__loseCanvasDevice = undefined;
+        }
+
         this.#teardownWorkerOnly();
         this.world?.dispose();
         this.world = undefined;
+    }
+
+    #spawnMain(canvas: HTMLCanvasElement) {
+        const spawn = ++this.spawn;
+
+        void import('./World').then(({ World: WorldCtor }) => {
+            if (spawn !== this.spawn) return;
+
+            this.world = new WorldCtor({
+                ...this.initParams,
+                canvas,
+                width: this.size[0],
+                height: this.size[1],
+                dpr: this.size[2],
+                isWorker: false,
+                pageVisible: this.pageVisible,
+                onDeviceLost: () => {
+                    this.#recoverMain();
+                },
+                onStable: () => {
+                    this.mainAttempts = 0;
+                },
+                onInitialized: () => {
+                    if (spawn !== this.spawn) return;
+
+                    const world = this.world;
+
+                    if (!world) return;
+
+                    if (this.pointer) world.setPointerPosition(this.pointer.x, this.pointer.y);
+
+                    world.setPressed(this.pressed);
+                    world.setPointerRadiusMul(this.pointerRadius);
+                    world.setPageVisible(this.pageVisible);
+
+                    if (this.lastRoute) world.applyRouteState(this.lastRoute);
+
+                    this.onReady?.();
+                },
+            });
+        });
+    }
+
+    #recoverMain() {
+        if (this.worker || this.mainRecovering || this.mainGaveUp) return;
+
+        this.mainRecovering = true;
+        const canvas = this.canvasEl;
+
+        this.world?.dispose();
+        this.world = undefined;
+
+        void probeWebGpu().then((adapterOk) => {
+            const action = recoveryAction(this.mainAttempts, adapterOk);
+
+            this.mainRecovering = false;
+
+            if (action === 'fallback') {
+                this.mainGaveUp = true;
+
+                return;
+            }
+
+            this.mainAttempts += 1;
+            this.#spawnMain(canvas);
+        });
     }
 }
