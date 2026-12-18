@@ -1,0 +1,20 @@
+---
+import type { HTMLAttributes } from 'astro/types';
+import '@/shared/lib/liquid-glass/liquid-glass.scss';
+
+type Props = Omit<HTMLAttributes<'input'>, 'type'> & {
+    label: string;
+};
+
+const { label, class: className, ...props } = Astro.props;
+---
+
+<label class:list={['lg-toggle', className]}>
+    <input class="lg-toggle__input" type="checkbox" role="switch" {...props} />
+    <span class="lg-toggle__track" aria-hidden="true"><span class="lg-toggle__thumb" data-lg-glass></span></span>
+    <span>{label}</span>
+</label>
+
+<script>
+    import '@/shared/lib/liquid-glass/auto';
+</script>

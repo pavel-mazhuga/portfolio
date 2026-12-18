@@ -1,0 +1,17 @@
+---
+import type { HTMLAttributes } from 'astro/types';
+import '@/shared/lib/liquid-glass/liquid-glass.scss';
+
+type Props = HTMLAttributes<'div'>;
+
+const props = Astro.props;
+---
+
+<div data-lg-backdrop {...props}>
+    <div data-lg-content><slot /></div>
+    <slot name="over" />
+</div>
+
+<script>
+    import '@/shared/lib/liquid-glass/auto';
+</script>

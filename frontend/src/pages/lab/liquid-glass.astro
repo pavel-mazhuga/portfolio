@@ -1,0 +1,25 @@
+---
+// eslint-disable-next-line fsd/layer-import-restrictions
+import RootLayout from '@/app/layouts/RootLayout';
+import { experiments } from '@/entities/experiment';
+import { getCommonPageProps } from '@/shared/api/get-common-page-props';
+import type { AppBreadcrumbs } from '@/shared/model/types';
+import LiquidGlassPageView from '@/views/LiquidGlassPageView';
+
+const experiment = experiments.find((entry) => entry.slug === 'liquid-glass')!;
+const breadcrumbs: AppBreadcrumbs = [
+    { text: 'Home', href: '/' },
+    { text: 'Lab', href: '/lab/' },
+    { text: experiment.name, href: `/lab/${experiment.slug}/` },
+];
+const commonPageProps = await getCommonPageProps();
+const meta = {
+    ...commonPageProps.meta,
+    title: experiment.seoTitle ?? experiment.name,
+    description: experiment.seoDescription,
+};
+---
+
+<RootLayout htmlClass="lab-detail-page liquid-glass-page" meta={meta} breadcrumbs={breadcrumbs}>
+    <LiquidGlassPageView experiment={experiment} />
+</RootLayout>

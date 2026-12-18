@@ -1,0 +1,21 @@
+---
+import type { HTMLAttributes } from 'astro/types';
+import '@/shared/lib/liquid-glass/liquid-glass.scss';
+
+type Props = Omit<HTMLAttributes<'input'>, 'type'> & {
+    label: string;
+};
+
+const { label, class: className, min = 0, max = 100, value = 50, ...props } = Astro.props;
+---
+
+<label class:list={['lg-slider', className]} data-lg-slider>
+    <span class="visually-hidden">{label}</span>
+    <input class="lg-slider__input" type="range" min={min} max={max} value={value} {...props} />
+    <span class="lg-slider__track" aria-hidden="true"></span>
+    <span class="lg-slider__thumb" data-lg-glass aria-hidden="true"></span>
+</label>
+
+<script>
+    import '@/shared/lib/liquid-glass/auto';
+</script>

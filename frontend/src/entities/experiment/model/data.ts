@@ -4,6 +4,15 @@ type ExperimentInput = Omit<IExperiment, 'preview' | 'sourceLink'>;
 
 const experimentData: ExperimentInput[] = [
     {
+        name: 'Liquid glass',
+        slug: 'liquid-glass',
+        tags: ['html-in-canvas', 'webgl', 'shaders', 'ui'],
+        seoTitle: 'Liquid glass UI (HTML-in-canvas)',
+        seoDescription:
+            'Liquid glass UI kit that refracts live HTML through the HTML-in-canvas API, with a WebGL and CSS fallback.',
+        tip: 'Drag the lens',
+    },
+    {
         name: 'Shadowed particles',
         slug: 'shadowed-particles',
         tags: ['webgpu', 'tsl', 'shaders', 'particles'],

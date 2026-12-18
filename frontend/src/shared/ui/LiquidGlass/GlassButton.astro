@@ -1,0 +1,26 @@
+---
+import type { HTMLAttributes } from 'astro/types';
+import '@/shared/lib/liquid-glass/liquid-glass.scss';
+
+type Props = HTMLAttributes<'button'> & {
+    variant?: 'regular' | 'clear';
+    pill?: boolean;
+};
+
+const { variant = 'regular', pill = false, class: className, type = 'button', ...props } = Astro.props;
+---
+
+<button
+    type={type}
+    class:list={['lg-button', pill && 'lg-pill', className]}
+    data-lg-glass
+    data-lg-press
+    data-lg-variant={variant}
+    {...props}
+>
+    <slot />
+</button>
+
+<script>
+    import '@/shared/lib/liquid-glass/auto';
+</script>
