@@ -4,6 +4,13 @@ type ExperimentInput = Omit<IExperiment, 'preview' | 'sourceLink'>;
 
 const experimentData: ExperimentInput[] = [
     {
+        name: 'Butterfly',
+        slug: 'butterfly',
+        tags: ['webgpu', 'tsl', 'shaders', 'particles', 'compute'],
+        seoDescription:
+            'A butterfly made of falling glyphs sheds particles as it flaps its wings. An interactive Three.js experiment with WebGPU and TSL.',
+    },
+    {
         name: 'Shadowed particles',
         slug: 'shadowed-particles',
         tags: ['webgpu', 'tsl', 'shaders', 'particles'],
